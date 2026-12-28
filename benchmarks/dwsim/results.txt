@@ -1,0 +1,36 @@
+[2026-12-25 8:13:24 PM] resource pool: create resource pool...
+=== Default Depropanizer (Peng-Robinson (PR)) ===
+  Saved: depropanizer.dwxmz
+  Stages=24, P0=18.0000 bar, P_end=18.8050 bar, Errors=0
+  T_top = 17.818 C, T_bot = 111.916 C
+  Q_reb = 2.64824 MW, Q_cond = 2.48992 MW
+  LK_D (Propane) = 77.5244 %, HK_B (N-butane) = 47.8474 %
+  D = 48.000 mol/s, B = 52.000 mol/s
+=== Default Ethanol-Water (NRTL) ===
+  Saved: ethanol_water.dwxmz
+  Stages=24, P0=1.0130 bar, P_end=1.1280 bar, Errors=0
+  T_top = 78.387 C, T_bot = 98.392 C
+  Q_reb = 4.02720 MW, Q_cond = 3.89317 MW
+  LK_D (Ethanol) = 83.7315 %, HK_B (Water) = 97.9756 %
+  D = 22.000 mol/s, B = 78.000 mol/s
+=== Methanol-Water (NRTL) ===
+  Saved: methanol_water.dwxmz
+  Stages=20, P0=1.0130 bar, P_end=1.1080 bar, Errors=0
+  T_top = 64.958 C, T_bot = 102.509 C
+  Q_reb = 4.49147 MW, Q_cond = 4.38011 MW
+  LK_D (Methanol) = 97.5610 %, HK_B (Water) = 100.0000 %
+  D = 41.000 mol/s, B = 59.000 mol/s
+=== Benzene-Toluene-pXylene (BTX) (Peng-Robinson (PR)) ===
+  Saved: btx.dwxmz
+  Stages=26, P0=1.5000 bar, P_end=1.6500 bar, Errors=0
+  T_top = 93.237 C, T_bot = 137.839 C
+  Q_reb = 4.56529 MW, Q_cond = 4.15997 MW
+  LK_D (Benzene) = 99.6900 %, HK_B (Toluene) = 61.3715 %
+  D = 35.000 mol/s, B = 65.000 mol/s
+=== CO2 / Light Hydrocarbons (Acid Gas) (Peng-Robinson (PR)) ===
+  Saved: acid_gas.dwxmz
+  Stages=22, P0=24.0000 bar, P_end=24.7350 bar, Errors=0
+  T_top = -19.159 C, T_bot = 85.656 C
+  Q_reb = 1.61334 MW, Q_cond = 1.11442 MW
+  LK_D (Carbon dioxide) = 59.9909 %, HK_B (Propane) = 54.2853 %
+  D = 30.000 mol/s, B = 70.000 mol/s

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <DwsimDir Condition="'$(DwsimDir)' == ''">/Volumes/DWSIM 11.1.0/DWSIM.app/Contents/MacOS</DwsimDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="DWSIM.Automation"><HintPath>$(DwsimDir)/DWSIM.Automation.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="DWSIM.Interfaces"><HintPath>$(DwsimDir)/DWSIM.Interfaces.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="DWSIM.Thermodynamics"><HintPath>$(DwsimDir)/DWSIM.Thermodynamics.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="DWSIM.UnitOperations"><HintPath>$(DwsimDir)/DWSIM.UnitOperations.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="DWSIM.GlobalSettings"><HintPath>$(DwsimDir)/DWSIM.GlobalSettings.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="DWSIM.FlowsheetBase"><HintPath>$(DwsimDir)/DWSIM.FlowsheetBase.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="DWSIM.FlowsheetSolver"><HintPath>$(DwsimDir)/DWSIM.FlowsheetSolver.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="DWSIM.SharedClasses"><HintPath>$(DwsimDir)/DWSIM.SharedClasses.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="CapeOpen"><HintPath>$(DwsimDir)/CapeOpen.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

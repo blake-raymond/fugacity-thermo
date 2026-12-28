@@ -1,0 +1,1162 @@
+namespace fugacity_thermo.thermo
+
+pub const R_GAS: f64 = 8.31446261815324
+pub const T_REF: f64 = 298.15
+pub const MAX_COMPS: u64 = 6
+pub const LIB_SIZE: u64 = 36
+
+priv const SQRT2: f64 = 1.4142135623730951
+priv const OMEGA_A: f64 = 0.4572355289213822
+priv const OMEGA_B: f64 = 0.07779607390388846
+
+@derive(Copy, Eq)
+pub enum ThermoMethod {
+    PengRobinson
+    Nrtl
+}
+
+@derive(Copy, Eq)
+pub enum ThermoError {
+    InvalidTemperature
+    InvalidPressure
+    InvalidComposition
+    NonFiniteState
+    FlashDidNotConverge
+    InvalidComponentCount
+}
+
+@derive(Copy, Eq)
+pub enum PhaseKind {
+    Liquid
+    Vapor
+    TwoPhase
+}
+
+/// Pure component physical parameters in SI units (K, Pa, kg/mol, J/mol, J/(mol*K)).
+/// Sources: NIST Chemistry WebBook (Tc, Pc, omega, Mw, Tb, Hvap, Antoine), Poling/Prausnitz 5th Ed. (Cp_ig).
+/// Antoine form: ln(Psat [Pa]) = ant_a - ant_b / (T [K] + ant_c).
+pub struct Component {
+    pub tc: f64
+    pub pc: f64
+    pub omega: f64
+    pub mw: f64
+    pub cp0: f64
+    pub cp1: f64
+    pub cp2: f64
+    pub cp3: f64
+    pub ant_a: f64
+    pub ant_b: f64
+    pub ant_c: f64
+    pub tb: f64
+    pub hvap_tb: f64
+    pub rho_l_ref: f64
+}
+
+/// Fixed-capacity thermodynamic fluid package (up to MAX_COMPS active components).
+pub struct FluidPackage {
+    pub method: ThermoMethod
+    pub n_comp: u64
+    pub comp_ids: Vec<u64>
+    pub comps: Vec<Component>
+    pub kij: Vec<f64>
+    pub nrtl_a: Vec<f64>
+    pub nrtl_b: Vec<f64>
+    pub nrtl_alpha: Vec<f64>
+    pub kappa: Vec<f64>
+    pub ac: Vec<f64>
+    pub sqrt_ac: Vec<f64>
+    pub bi: Vec<f64>
+    pub inv_tc: Vec<f64>
+    pub inv_sqrt_tc: Vec<f64>
+}
+
+/// Result of a vapor-liquid flash calculation in SI units (K, Pa, J/mol).
+pub struct FlashResult {
+    pub phase: PhaseKind
+    pub t: f64
+    pub p: f64
+    pub beta: f64
+    pub x: Vec<f64>
+    pub y: Vec<f64>
+    pub k_vals: Vec<f64>
+    pub h_total: f64
+    pub h_liq: f64
+    pub h_vap: f64
+    pub z_liq: f64
+    pub z_vap: f64
+    pub mass_residual: f64
+    pub fugacity_residual: f64
+    pub iters: u64
+}
+
+/// Returns pure-component parameters for library ID 0..35.
+/// 0:C1 1:C2 2:C3 3:iC4 4:nC4 5:nC5 6:iC5 7:nC6 8:nC7 9:nC8 10:Ethylene 11:Propylene
+/// 12:Benzene 13:Toluene 14:p-Xylene 15:Ethylbenzene 16:Cyclohexane
+/// 17:H2 18:N2 19:CO2 20:CO 21:H2S 22:NH3
+/// 23:Water 24:Methanol 25:Ethanol 26:IPA 27:n-Propanol 28:n-Butanol
+/// 29:Acetone 30:AceticAcid 31:EthylAcetate 32:MethylAcetate 33:THF 34:Acetonitrile 35:Chloroform
+pub fn library_component(id: u64) -> Component {
+    match id {
+        0 => Component { tc: 190.564, pc: 4599200.0, omega: 0.01142, mw: 0.016043, cp0: 34.942, cp1: -3.9957e-2, cp2: 1.9184e-4, cp3: -1.5303e-7, ant_a: 20.556, ant_b: 966.5, ant_c: -4.6, tb: 111.66, hvap_tb: 8170.0, rho_l_ref: 422.0 },
+        1 => Component { tc: 305.322, pc: 4872200.0, omega: 0.09950, mw: 0.030070, cp0: 28.146, cp1: 4.3447e-2, cp2: 1.8946e-4, cp3: -1.9082e-7, ant_a: 20.697, ant_b: 1511.4, ant_c: -17.16, tb: 184.55, hvap_tb: 14690.0, rho_l_ref: 544.0 },
+        2 => Component { tc: 369.825, pc: 4248000.0, omega: 0.15229, mw: 0.044097, cp0: 28.277, cp1: 1.1600e-1, cp2: 1.9597e-4, cp3: -2.3271e-7, ant_a: 20.571, ant_b: 1872.5, ant_c: -25.16, tb: 231.02, hvap_tb: 18770.0, rho_l_ref: 500.0 },
+        3 => Component { tc: 407.810, pc: 3629000.0, omega: 0.18479, mw: 0.058122, cp0: 27.674, cp1: 2.0086e-1, cp2: 1.7878e-4, cp3: -2.5177e-7, ant_a: 20.422, ant_b: 2032.7, ant_c: -33.15, tb: 261.40, hvap_tb: 21300.0, rho_l_ref: 557.0 },
+        4 => Component { tc: 425.125, pc: 3796000.0, omega: 0.20016, mw: 0.058122, cp0: 36.332, cp1: 1.6656e-1, cp2: 2.2755e-4, cp3: -2.7495e-7, ant_a: 20.577, ant_b: 2154.9, ant_c: -34.42, tb: 272.65, hvap_tb: 22440.0, rho_l_ref: 579.0 },
+        5 => Component { tc: 469.700, pc: 3370000.0, omega: 0.25150, mw: 0.072150, cp0: 42.104, cp1: 2.2485e-1, cp2: 2.4596e-4, cp3: -3.1494e-7, ant_a: 20.733, ant_b: 2477.1, ant_c: -39.94, tb: 309.22, hvap_tb: 25790.0, rho_l_ref: 626.0 },
+        6 => Component { tc: 460.390, pc: 3378000.0, omega: 0.22750, mw: 0.072150, cp0: 36.500, cp1: 2.4200e-1, cp2: 2.1000e-4, cp3: -2.8500e-7, ant_a: 20.665, ant_b: 2348.7, ant_c: -40.05, tb: 300.99, hvap_tb: 24690.0, rho_l_ref: 620.0 },
+        7 => Component { tc: 507.600, pc: 3025000.0, omega: 0.30130, mw: 0.086177, cp0: 48.200, cp1: 2.8000e-1, cp2: 2.7000e-4, cp3: -3.5000e-7, ant_a: 20.749, ant_b: 2697.6, ant_c: -48.78, tb: 341.88, hvap_tb: 28850.0, rho_l_ref: 655.0 },
+        8 => Component { tc: 540.200, pc: 2740000.0, omega: 0.34950, mw: 0.100204, cp0: 54.000, cp1: 3.3000e-1, cp2: 2.9500e-4, cp3: -3.8000e-7, ant_a: 20.779, ant_b: 2911.3, ant_c: -56.51, tb: 371.57, hvap_tb: 31770.0, rho_l_ref: 684.0 },
+        9 => Component { tc: 568.700, pc: 2490000.0, omega: 0.39960, mw: 0.114231, cp0: 60.000, cp1: 3.8000e-1, cp2: 3.1500e-4, cp3: -4.1000e-7, ant_a: 20.840, ant_b: 3120.3, ant_c: -63.63, tb: 398.82, hvap_tb: 34410.0, rho_l_ref: 703.0 },
+        10 => Component { tc: 282.340, pc: 5041800.0, omega: 0.08620, mw: 0.028054, cp0: 25.000, cp1: 5.5000e-2, cp2: 1.1500e-4, cp3: -1.3000e-7, ant_a: 20.665, ant_b: 1347.0, ant_c: -18.15, tb: 169.42, hvap_tb: 13530.0, rho_l_ref: 568.0 },
+        11 => Component { tc: 365.570, pc: 4664600.0, omega: 0.14080, mw: 0.042081, cp0: 27.000, cp1: 1.0500e-1, cp2: 1.4500e-4, cp3: -1.8000e-7, ant_a: 20.619, ant_b: 1807.5, ant_c: -26.15, tb: 225.46, hvap_tb: 18420.0, rho_l_ref: 514.0 },
+        12 => Component { tc: 562.050, pc: 4895000.0, omega: 0.21030, mw: 0.078114, cp0: 14.500, cp1: 2.4000e-1, cp2: 1.1000e-4, cp3: -2.0000e-7, ant_a: 20.794, ant_b: 2788.5, ant_c: -52.36, tb: 353.24, hvap_tb: 30720.0, rho_l_ref: 876.0 },
+        13 => Component { tc: 591.750, pc: 4126000.0, omega: 0.26400, mw: 0.092141, cp0: 24.100, cp1: 2.7500e-1, cp2: 1.3000e-4, cp3: -2.2500e-7, ant_a: 20.906, ant_b: 3096.5, ant_c: -53.67, tb: 383.79, hvap_tb: 33180.0, rho_l_ref: 867.0 },
+        14 => Component { tc: 616.200, pc: 3511000.0, omega: 0.32180, mw: 0.106167, cp0: 32.000, cp1: 3.1000e-1, cp2: 1.5000e-4, cp3: -2.5000e-7, ant_a: 20.990, ant_b: 3346.7, ant_c: -57.84, tb: 411.51, hvap_tb: 35670.0, rho_l_ref: 861.0 },
+        15 => Component { tc: 617.150, pc: 3609000.0, omega: 0.30360, mw: 0.106167, cp0: 31.000, cp1: 3.1500e-1, cp2: 1.4500e-4, cp3: -2.4500e-7, ant_a: 20.946, ant_b: 3279.5, ant_c: -59.95, tb: 409.35, hvap_tb: 35570.0, rho_l_ref: 867.0 },
+        16 => Component { tc: 553.640, pc: 4075000.0, omega: 0.20960, mw: 0.084161, cp0: 21.000, cp1: 2.8500e-1, cp2: 1.9000e-4, cp3: -2.6000e-7, ant_a: 20.665, ant_b: 2766.6, ant_c: -50.50, tb: 353.87, hvap_tb: 29970.0, rho_l_ref: 778.0 },
+        17 => Component { tc: 33.190, pc: 1315000.0, omega: -0.21600, mw: 0.002016, cp0: 27.140, cp1: 9.2740e-3, cp2: -1.381e-5, cp3: 7.645e-9, ant_a: 18.600, ant_b: 164.9, ant_c: 3.19, tb: 20.37, hvap_tb: 904.0, rho_l_ref: 70.8 },
+        18 => Component { tc: 126.192, pc: 3395800.0, omega: 0.03720, mw: 0.028013, cp0: 31.150, cp1: -1.357e-2, cp2: 2.680e-5, cp3: -1.168e-8, ant_a: 19.995, ant_b: 588.7, ant_c: -6.60, tb: 77.35, hvap_tb: 5570.0, rho_l_ref: 808.0 },
+        19 => Component { tc: 304.128, pc: 7377300.0, omega: 0.22394, mw: 0.044010, cp0: 19.800, cp1: 7.3440e-2, cp2: -5.602e-5, cp3: 1.715e-8, ant_a: 22.589, ant_b: 1956.0, ant_c: -2.0, tb: 194.65, hvap_tb: 16500.0, rho_l_ref: 770.0 },
+        20 => Component { tc: 132.860, pc: 3493500.0, omega: 0.04500, mw: 0.028010, cp0: 30.870, cp1: -1.285e-2, cp2: 2.789e-5, cp3: -1.272e-8, ant_a: 20.110, ant_b: 612.0, ant_c: -6.0, tb: 81.65, hvap_tb: 6040.0, rho_l_ref: 789.0 },
+        21 => Component { tc: 373.100, pc: 9000000.0, omega: 0.10050, mw: 0.034081, cp0: 31.940, cp1: 1.436e-3, cp2: 2.432e-5, cp3: -1.176e-8, ant_a: 21.025, ant_b: 1768.7, ant_c: -26.06, tb: 212.85, hvap_tb: 18670.0, rho_l_ref: 915.0 },
+        22 => Component { tc: 405.400, pc: 11333000.0, omega: 0.25600, mw: 0.017031, cp0: 27.310, cp1: 2.383e-2, cp2: 1.707e-5, cp3: -1.185e-8, ant_a: 21.845, ant_b: 2132.5, ant_c: -32.98, tb: 239.82, hvap_tb: 23350.0, rho_l_ref: 610.0 },
+        23 => Component { tc: 647.096, pc: 22064000.0, omega: 0.34430, mw: 0.018015, cp0: 32.240, cp1: 1.924e-3, cp2: 1.055e-5, cp3: -3.596e-9, ant_a: 23.1964, ant_b: 3816.44, ant_c: -46.13, tb: 373.15, hvap_tb: 40657.0, rho_l_ref: 997.0 },
+        24 => Component { tc: 512.640, pc: 8097000.0, omega: 0.56400, mw: 0.032042, cp0: 21.150, cp1: 7.092e-2, cp2: 2.587e-5, cp3: -2.852e-8, ant_a: 23.4832, ant_b: 3634.01, ant_c: -33.77, tb: 337.85, hvap_tb: 35210.0, rho_l_ref: 792.0 },
+        25 => Component { tc: 513.920, pc: 6148000.0, omega: 0.64360, mw: 0.046069, cp0: 9.014, cp1: 2.141e-1, cp2: -8.390e-5, cp3: 1.373e-9, ant_a: 23.8047, ant_b: 3803.98, ant_c: -41.68, tb: 351.44, hvap_tb: 38560.0, rho_l_ref: 789.0 },
+        26 => Component { tc: 508.300, pc: 4762000.0, omega: 0.66500, mw: 0.060096, cp0: 32.430, cp1: 1.885e-1, cp2: 6.406e-5, cp3: -9.261e-8, ant_a: 23.621, ant_b: 3640.2, ant_c: -53.54, tb: 355.41, hvap_tb: 39850.0, rho_l_ref: 786.0 },
+        27 => Component { tc: 536.780, pc: 5175000.0, omega: 0.62300, mw: 0.060096, cp0: 2.470, cp1: 3.325e-1, cp2: -1.855e-4, cp3: 4.296e-8, ant_a: 23.580, ant_b: 3772.0, ant_c: -56.0, tb: 370.35, hvap_tb: 41440.0, rho_l_ref: 804.0 },
+        28 => Component { tc: 563.050, pc: 4423000.0, omega: 0.59300, mw: 0.074123, cp0: 3.266, cp1: 4.180e-1, cp2: -2.242e-4, cp3: 4.685e-8, ant_a: 21.9806, ant_b: 3112.07, ant_c: -93.340, tb: 390.88, hvap_tb: 43290.0, rho_l_ref: 810.0 },
+        29 => Component { tc: 508.100, pc: 4700000.0, omega: 0.30710, mw: 0.058080, cp0: 6.301, cp1: 2.606e-1, cp2: -1.253e-4, cp3: 2.038e-8, ant_a: 21.3099, ant_b: 2801.53, ant_c: -42.875, tb: 329.22, hvap_tb: 29100.0, rho_l_ref: 784.0 },
+        30 => Component { tc: 591.950, pc: 5786000.0, omega: 0.46650, mw: 0.060052, cp0: 4.840, cp1: 2.549e-1, cp2: -1.753e-4, cp3: 4.949e-8, ant_a: 22.2938, ant_b: 3782.09, ant_c: -39.764, tb: 391.05, hvap_tb: 23700.0, rho_l_ref: 1049.0 },
+        31 => Component { tc: 523.300, pc: 3880000.0, omega: 0.36640, mw: 0.088106, cp0: 7.235, cp1: 4.072e-1, cp2: -2.092e-4, cp3: 2.855e-8, ant_a: 21.2485, ant_b: 2868.33, ant_c: -55.189, tb: 350.21, hvap_tb: 31940.0, rho_l_ref: 902.0 },
+        32 => Component { tc: 506.550, pc: 4750000.0, omega: 0.33130, mw: 0.074079, cp0: 16.550, cp1: 2.245e-1, cp2: 4.342e-5, cp3: -2.914e-8, ant_a: 21.1922, ant_b: 2681.19, ant_c: -52.690, tb: 330.09, hvap_tb: 30320.0, rho_l_ref: 932.0 },
+        33 => Component { tc: 540.150, pc: 5190000.0, omega: 0.22540, mw: 0.072107, cp0: -19.100, cp1: 3.384e-1, cp2: -1.643e-4, cp3: 2.721e-8, ant_a: 20.990, ant_b: 2768.4, ant_c: -46.90, tb: 339.12, hvap_tb: 29810.0, rho_l_ref: 889.0 },
+        34 => Component { tc: 545.500, pc: 4830000.0, omega: 0.33790, mw: 0.041053, cp0: 20.480, cp1: 1.196e-1, cp2: -4.492e-5, cp3: 3.203e-9, ant_a: 21.148, ant_b: 2945.5, ant_c: -49.15, tb: 354.80, hvap_tb: 29750.0, rho_l_ref: 786.0 },
+        _ => Component { tc: 536.400, pc: 5472000.0, omega: 0.22190, mw: 0.119378, cp0: 24.000, cp1: 1.893e-1, cp2: -1.841e-4, cp3: 6.657e-8, ant_a: 20.906, ant_b: 2696.8, ant_c: -46.16, tb: 334.33, hvap_tb: 29240.0, rho_l_ref: 1489.0 },
+    }
+}
+
+priv fn lookup_pr_kij(id_i: u64, id_j: u64) -> f64 {
+    let lo = std.num.min(id_i, id_j)
+    let hi = std.num.max(id_i, id_j)
+    if lo == hi { return 0.0 }
+    // Standard PR-EOS binary interaction parameters (Chueh-Prausnitz / Knapp / Aspen defaults)
+    if lo == 0 && hi == 1 { return 0.0026 }
+    if lo == 0 && hi == 2 { return 0.0140 }
+    if lo == 0 && hi == 3 { return 0.0256 }
+    if lo == 0 && hi == 4 { return 0.0133 }
+    if lo == 0 && hi == 5 { return 0.0230 }
+    if lo == 0 && hi == 19 { return 0.0919 }
+    if lo == 1 && hi == 19 { return 0.1322 }
+    if lo == 2 && hi == 19 { return 0.1241 }
+    if lo == 4 && hi == 19 { return 0.1333 }
+    if lo == 0 && hi == 18 { return 0.0311 }
+    if lo == 0 && hi == 21 { return 0.0800 }
+    if lo == 19 && hi == 21 { return 0.0974 }
+    0.0
+}
+
+priv fn lookup_nrtl_pair(id_i: u64, id_j: u64) -> (f64, f64, f64) {
+    if id_i == id_j { return (0.0, 0.0, 0.3) }
+    // DECHEMA / Aspen Plus standard NRTL binary parameters: tau_ij = a_ij + b_ij / T [K], alpha_ij
+    // Ethanol (25) - Water (23) [forms azeotrope ~89.4 mol% EtOH, 78.2 C at 1 atm]
+    if id_i == 25 && id_j == 23 { return (-0.8009, 246.18, 0.3) }
+    if id_i == 23 && id_j == 25 { return (3.4578, -586.08, 0.3) }
+    // Methanol (24) - Water (23)
+    if id_i == 24 && id_j == 23 { return (-0.693, 172.99, 0.3) }
+    if id_i == 23 && id_j == 24 { return (2.7322, -617.27, 0.3) }
+    // Acetone (29) - Water (23)
+    if id_i == 29 && id_j == 23 { return (0.0544, 419.97, 0.3) }
+    if id_i == 23 && id_j == 29 { return (6.3981, -1808.99, 0.3) }
+    // Isopropanol (26) - Water (23) [azeotrope ~68.5 mol% IPA]
+    if id_i == 26 && id_j == 23 { return (-1.3115, 426.40, 0.3) }
+    if id_i == 23 && id_j == 26 { return (6.8288, -1483.46, 0.3) }
+    // Acetone (29) - Chloroform (35) [maximum-boiling azeotrope]
+    if id_i == 29 && id_j == 35 { return (0.0, -324.4, 0.3) }
+    if id_i == 35 && id_j == 29 { return (0.0, 114.8, 0.3) }
+    // Methanol (24) - Ethanol (25) [nearly ideal]
+    if id_i == 24 && id_j == 25 { return (0.0, 20.0, 0.3) }
+    if id_i == 25 && id_j == 24 { return (0.0, -15.0, 0.3) }
+    // Acetone (29) - Methanol (24) [minimum-boiling azeotrope]
+    if id_i == 29 && id_j == 24 { return (0.0, 118.4, 0.3) }
+    if id_i == 24 && id_j == 29 { return (0.0, 102.5, 0.3) }
+    // Benzene (12) - Toluene (13) [nearly ideal]
+    if id_i == 12 && id_j == 13 { return (0.0, 15.0, 0.3) }
+    if id_i == 13 && id_j == 12 { return (0.0, -12.0, 0.3) }
+    // Ethyl Acetate (31) - Ethanol (25)
+    if id_i == 31 && id_j == 25 { return (0.0, 295.0, 0.3) }
+    if id_i == 25 && id_j == 31 { return (0.0, 56.0, 0.3) }
+    // Acetic Acid (30) - Water (23)
+    if id_i == 30 && id_j == 23 { return (-1.976, 609.89, 0.3) }
+    if id_i == 23 && id_j == 30 { return (3.329, -723.89, 0.3) }
+    (0.0, 0.0, 0.3)
+}
+
+/// Builds a thermodynamic fluid package from up to 6 library component IDs and a chosen method.
+pub fn build_package(method: ThermoMethod, ids: [u64]) -> FluidPackage {
+    let n = std.num.min(ids.len(), MAX_COMPS)
+    let comp_ids = Vec.filled<u64>(n, 0)
+    let comps: Vec<Component> = []
+    for i in 0..n {
+        let id = ids[i]
+        comp_ids[i] = id
+        comps.push(library_component(id))
+    }
+
+    let nn = n * n
+    let kij = Vec.filled<f64>(nn, 0.0)
+    let nrtl_a = Vec.filled<f64>(nn, 0.0)
+    let nrtl_b = Vec.filled<f64>(nn, 0.0)
+    let nrtl_alpha = Vec.filled<f64>(nn, 0.3)
+
+    for i in 0..n {
+        for j in 0..n {
+            kij[i * n + j] = lookup_pr_kij(comp_ids[i], comp_ids[j])
+            let (aij, bij, alij) = lookup_nrtl_pair(comp_ids[i], comp_ids[j])
+            nrtl_a[i * n + j] = aij
+            nrtl_b[i * n + j] = bij
+            nrtl_alpha[i * n + j] = alij
+        }
+    }
+
+    let kappa = Vec.filled<f64>(n, 0.0)
+    let ac = Vec.filled<f64>(n, 0.0)
+    let sqrt_ac = Vec.filled<f64>(n, 0.0)
+    let bi = Vec.filled<f64>(n, 0.0)
+    let inv_tc = Vec.filled<f64>(n, 0.0)
+    let inv_sqrt_tc = Vec.filled<f64>(n, 0.0)
+    for i in 0..n {
+        let c = comps[i]
+        kappa[i] = pr_kappa(c.omega)
+        let ac_i = OMEGA_A * (R_GAS * c.tc) * (R_GAS * c.tc) / c.pc
+        ac[i] = ac_i
+        sqrt_ac[i] = std.f64.sqrt(ac_i)
+        bi[i] = OMEGA_B * R_GAS * c.tc / c.pc
+        inv_tc[i] = 1.0 / c.tc
+        inv_sqrt_tc[i] = 1.0 / std.f64.sqrt(c.tc)
+    }
+
+    FluidPackage {
+        method,
+        n_comp: n,
+        comp_ids,
+        comps,
+        kij,
+        nrtl_a,
+        nrtl_b,
+        nrtl_alpha,
+        kappa,
+        ac,
+        sqrt_ac,
+        bi,
+        inv_tc,
+        inv_sqrt_tc,
+    }
+}
+
+/// Canonical C1-C6 light hydrocarbon package (Peng-Robinson EOS).
+pub fn light_hydrocarbons() -> FluidPackage {
+    let ids: [u64; 6] = [0, 1, 2, 3, 4, 5]
+    build_package(.PengRobinson, ids)
+}
+
+/// Ideal-gas molar enthalpy relative to T_REF (298.15 K) in J/mol.
+@inline
+pub fn ideal_gas_enthalpy(c: Component, t: f64) -> f64 {
+    let dt = t - T_REF
+    let t2 = t * t - T_REF * T_REF
+    let t3 = t * t * t - T_REF * T_REF * T_REF
+    let t4 = t * t * t * t - T_REF * T_REF * T_REF * T_REF
+    c.cp0 * dt + 0.5 * c.cp1 * t2 + (c.cp2 / 3.0) * t3 + 0.25 * c.cp3 * t4
+}
+
+/// Antoine vapor pressure in Pa.
+@inline
+pub fn antoine_psat(c: Component, t: f64) -> f64 {
+    let denom = std.f64.max(t + c.ant_c, 10.0)
+    std.f64.exp(c.ant_a - c.ant_b / denom)
+}
+
+/// Watson-correlated enthalpy of vaporization at temperature T in J/mol.
+@inline
+pub fn hvap_watson(c: Component, t: f64) -> f64 {
+    let tr = t / c.tc
+    if tr >= 0.999 { return 0.0 }
+    let tr_b = std.f64.min(c.tb / c.tc, 0.99)
+    let ratio = (1.0 - tr) / (1.0 - tr_b)
+    c.hvap_tb * std.f64.pow(std.f64.max(ratio, 0.0), 0.38)
+}
+
+priv fn validate_tpz(pkg: FluidPackage, t: f64, p: f64, z: [f64]) fails { ThermoError } {
+    if !std.f64.is_finite(t) || t <= 1.0 { fail .InvalidTemperature }
+    if !std.f64.is_finite(p) || p <= 1.0 { fail .InvalidPressure }
+    if pkg.n_comp == 0 || pkg.n_comp > MAX_COMPS || z.len() != pkg.n_comp { fail .InvalidComponentCount }
+    let sum = 0.0
+    for i in 0..pkg.n_comp {
+        let zi = z[i]
+        if !std.f64.is_finite(zi) || zi < -1e-12 { fail .InvalidComposition }
+        sum += zi
+    }
+    if std.f64.abs(sum - 1.0) > 1e-6 { fail .InvalidComposition }
+}
+
+priv fn pr_kappa(omega: f64) -> f64 {
+    0.37464 + 1.54226 * omega - 0.26992 * omega * omega
+}
+
+@inline
+priv fn solve_cubic_pr(big_a: f64, big_b: f64, want_vapor: bool) -> f64 {
+    let c2 = -(1.0 - big_b)
+    let c1 = big_a - 3.0 * big_b * big_b - 2.0 * big_b
+    let c0 = -(big_a * big_b - big_b * big_b - big_b * big_b * big_b)
+
+    let p_dep = c1 - (c2 * c2) / 3.0
+    let q_dep = (2.0 * c2 * c2 * c2) / 27.0 - (c2 * c1) / 3.0 + c0
+    let disc = (q_dep * q_dep) / 4.0 + (p_dep * p_dep * p_dep) / 27.0
+
+    let z_pick = 1.0
+    if disc > 0.0 {
+        let s = std.f64.sqrt(disc)
+        let u = std.f64.cbrt(-0.5 * q_dep + s)
+        let v = std.f64.cbrt(-0.5 * q_dep - s)
+        z_pick = u + v - c2 / 3.0
+    } else {
+        let r_mag = std.f64.sqrt(std.f64.max(-p_dep / 3.0, 1e-30))
+        let arg = std.f64.clamp(-q_dep / (2.0 * r_mag * r_mag * r_mag), -1.0, 1.0)
+        let theta = std.f64.acos(arg)
+        let shift = c2 / 3.0
+        let min_bound = big_b + 1e-12
+        if want_vapor {
+            let r0 = 2.0 * r_mag * std.f64.cos(theta / 3.0) - shift
+            z_pick = if r0 > min_bound { r0 } else { big_b + 1e-6 }
+        } else {
+            let r1 = 2.0 * r_mag * std.f64.cos((theta + 2.0 * std.f64.PI) / 3.0) - shift
+            if r1 > min_bound {
+                z_pick = r1
+            } else {
+                let r0 = 2.0 * r_mag * std.f64.cos(theta / 3.0) - shift
+                let r2 = -c2 - r0 - r1
+                if r2 > min_bound {
+                    z_pick = r2
+                } else if r0 > min_bound {
+                    z_pick = r0
+                } else {
+                    z_pick = big_b + 1e-6
+                }
+            }
+        }
+    }
+
+    if z_pick <= big_b + 1e-12 {
+        z_pick = big_b + 1e-6
+    }
+
+    let f = ((z_pick + c2) * z_pick + c1) * z_pick + c0
+    let df = (3.0 * z_pick + 2.0 * c2) * z_pick + c1
+    if std.f64.abs(df) > 1e-18 {
+        let next_z = z_pick - f / df
+        if next_z > big_b + 1e-12 {
+            z_pick = next_z
+        }
+    }
+    z_pick
+}
+
+/// Evaluates NRTL activity coefficients ln(gamma_i) for liquid composition x at temperature t (K).
+pub fn eval_nrtl_ln_gamma(pkg: FluidPackage, t: f64, x: [f64], mut ln_gamma_out: [f64]) fails { ThermoError } {
+    let n = pkg.n_comp
+    let tau: [f64; 36] = [0.0; 36]
+    let g_mat: [f64; 36] = [1.0; 36]
+    let inv_t = 1.0 / t
+
+    for i in 0..n {
+        for j in 0..n {
+            let idx = i * n + j
+            let tij = pkg.nrtl_a[idx] + pkg.nrtl_b[idx] * inv_t
+            tau[idx] = tij
+            g_mat[idx] = std.f64.exp(-pkg.nrtl_alpha[idx] * tij)
+        }
+    }
+
+    let sum_g: [f64; 6] = [0.0; 6]
+    let sum_tg: [f64; 6] = [0.0; 6]
+    for j in 0..n {
+        let sg = 0.0
+        let stg = 0.0
+        for k in 0..n {
+            let xk = x[k]
+            let idx = k * n + j
+            let gkj = g_mat[idx]
+            sg += xk * gkj
+            stg += xk * tau[idx] * gkj
+        }
+        sum_g[j] = std.f64.max(sg, 1e-30)
+        sum_tg[j] = stg
+    }
+
+    for i in 0..n {
+        let term1 = sum_tg[i] / sum_g[i]
+        let term2 = 0.0
+        for j in 0..n {
+            let idx = i * n + j
+            let gij = g_mat[idx]
+            let sgj = sum_g[j]
+            term2 += (x[j] * gij / sgj) * (tau[idx] - sum_tg[j] / sgj)
+        }
+        let val = term1 + term2
+        if !std.f64.is_finite(val) { fail .NonFiniteState }
+        ln_gamma_out[i] = val
+    }
+}
+
+/// Evaluates Peng-Robinson compressibility factor Z, log fugacity coefficients ln_phi[i],
+/// and molar enthalpy (J/mol) for a single phase at (t, p, comp).
+pub fn eval_phase_pr(
+    pkg: FluidPackage,
+    t: f64,
+    p: f64,
+    comp: [f64],
+    want_vapor: bool,
+    mut ln_phi_out: [f64],
+) -> (f64, f64) fails { ThermoError } {
+    let n = pkg.n_comp
+    let rt = R_GAS * t
+
+    let a_i: [f64; 6] = [0.0; 6]
+    let da_dt_i: [f64; 6] = [0.0; 6]
+    let b_i: [f64; 6] = [0.0; 6]
+
+    let h_ig = 0.0
+    for i in 0..n {
+        let c = pkg.comps[i]
+        let kappa = pkg.kappa[i]
+        let sqrt_tr = std.f64.sqrt(t * pkg.inv_tc[i])
+        let s = 1.0 + kappa * (1.0 - sqrt_tr)
+        let alpha = s * s
+        let ac = pkg.ac[i]
+        a_i[i] = ac * alpha
+        da_dt_i[i] = -ac * kappa * s / std.f64.sqrt(t * c.tc)
+        b_i[i] = pkg.bi[i]
+        h_ig += comp[i] * ideal_gas_enthalpy(c, t)
+    }
+
+    let a_m = 0.0
+    let da_m_dt = 0.0
+    let b_m = 0.0
+    let sum_a_row: [f64; 6] = [0.0; 6]
+    let sqrt_a: [f64; 6] = [0.0; 6]
+    let da_over_sqa: [f64; 6] = [0.0; 6]
+
+    for i in 0..n {
+        let sa = std.f64.sqrt(a_i[i])
+        sqrt_a[i] = sa
+        da_over_sqa[i] = da_dt_i[i] / sa
+    }
+
+    for i in 0..n {
+        let xi = comp[i]
+        b_m += xi * b_i[i]
+        let sai = sqrt_a[i]
+        let di = da_over_sqa[i]
+        let row_sum = 0.0
+        for j in 0..n {
+            let xj = comp[j]
+            let one_m_k = 1.0 - pkg.kij[i * n + j]
+            let aij = one_m_k * sai * sqrt_a[j]
+            row_sum += xj * aij
+            a_m += xi * xj * aij
+            let daij_dt = 0.5 * one_m_k * (sqrt_a[j] * di + sai * da_over_sqa[j])
+            da_m_dt += xi * xj * daij_dt
+        }
+        sum_a_row[i] = row_sum
+    }
+
+    let big_a = a_m * p / (rt * rt)
+    let big_b = b_m * p / rt
+    let z = solve_cubic_pr(big_a, big_b, want_vapor)
+
+    let z_m_b = z - big_b
+    let log_num = z + (1.0 + SQRT2) * big_b
+    let log_den = z + (1.0 - SQRT2) * big_b
+    if z_m_b <= 0.0 || log_num <= 0.0 || log_den <= 0.0 {
+        fail .NonFiniteState
+    }
+
+    let ln_zb = std.f64.ln(z_m_b)
+    let ln_ratio = std.f64.ln(log_num / log_den)
+    let coeff = big_a / (2.0 * SQRT2 * big_b)
+
+    for i in 0..n {
+        let b_ratio = b_i[i] / b_m
+        let a_term = 2.0 * sum_a_row[i] / a_m - b_ratio
+        let val = b_ratio * (z - 1.0) - ln_zb - coeff * a_term * ln_ratio
+        if !std.f64.is_finite(val) { fail .NonFiniteState }
+        ln_phi_out[i] = val
+    }
+
+    let h_dep = rt * (z - 1.0) + ((t * da_m_dt - a_m) / (2.0 * SQRT2 * b_m)) * ln_ratio
+    let h_tot = h_ig + h_dep
+    if !std.f64.is_finite(h_tot) { fail .NonFiniteState }
+    (z, h_tot)
+}
+
+/// Unified vapor-liquid equilibrium and enthalpy evaluation for both Peng-Robinson and NRTL.
+/// Writes `ln_k_out[i] = ln(K_i)` and returns `(h_liq, h_vap, z_vap)` in SI units.
+pub fn eval_vl_equilibrium(
+    pkg: FluidPackage,
+    t: f64,
+    p: f64,
+    x: [f64],
+    y: [f64],
+    need_enthalpy: bool,
+    mut ln_k_out: [f64],
+) -> (f64, f64, f64) fails { ThermoError } {
+    let n = pkg.n_comp
+    match pkg.method {
+        .Nrtl => {
+            let ln_gamma: [f64; 6] = [0.0; 6]
+            eval_nrtl_ln_gamma(pkg, t, x, mut ln_gamma)?
+            let inv_p = 1.0 / p
+            let hl = 0.0
+            let hv = 0.0
+            for i in 0..n {
+                let c = pkg.comps[i]
+                let psat = antoine_psat(c, t)
+                let lnk = ln_gamma[i] + std.f64.ln(psat * inv_p)
+                if !std.f64.is_finite(lnk) { fail .NonFiniteState }
+                ln_k_out[i] = lnk
+                if need_enthalpy {
+                    let h_ig = ideal_gas_enthalpy(c, t)
+                    let hvap = hvap_watson(c, t)
+                    hl += x[i] * (h_ig - hvap)
+                    hv += y[i] * h_ig
+                }
+            }
+            (hl, hv, 1.0)
+        }
+        .PengRobinson => {
+            let rt = R_GAS * t
+            let inv_rt = 1.0 / rt
+            let p_inv_rt = p * inv_rt
+            let p_inv_rt2 = p_inv_rt * inv_rt
+            let sqrt_t = std.f64.sqrt(t)
+            let inv_sqrt_t = 1.0 / sqrt_t
+
+            let sqrt_a: [f64; 6] = [0.0; 6]
+            let da_over_sqa: [f64; 6] = [0.0; 6]
+            let b_i: [f64; 6] = [0.0; 6]
+
+            let h_ig_l = 0.0
+            let h_ig_v = 0.0
+            for i in 0..n {
+                let kappa = pkg.kappa[i]
+                let s = 1.0 + kappa * (1.0 - sqrt_t * pkg.inv_sqrt_tc[i])
+                let sq_ac = pkg.sqrt_ac[i]
+                sqrt_a[i] = sq_ac * s
+                b_i[i] = pkg.bi[i]
+                if need_enthalpy {
+                    da_over_sqa[i] = -sq_ac * kappa * inv_sqrt_t * pkg.inv_sqrt_tc[i]
+                    let h_i = ideal_gas_enthalpy(pkg.comps[i], t)
+                    h_ig_l += x[i] * h_i
+                    h_ig_v += y[i] * h_i
+                }
+            }
+
+            let b_ml = 0.0
+            let b_mv = 0.0
+            let row_l: [f64; 6] = [0.0; 6]
+            let row_v: [f64; 6] = [0.0; 6]
+            let a_ml = 0.0
+            let a_mv = 0.0
+            let da_ml = 0.0
+            let da_mv = 0.0
+
+            for i in 0..n {
+                let xi = x[i]
+                let yi = y[i]
+                b_ml += xi * b_i[i]
+                b_mv += yi * b_i[i]
+                let sai = sqrt_a[i]
+                let di = da_over_sqa[i]
+                let rl = 0.0
+                let rv = 0.0
+                for j in 0..n {
+                    let one_m_k = 1.0 - pkg.kij[i * n + j]
+                    let saj = sqrt_a[j]
+                    let aij = one_m_k * sai * saj
+                    rl += x[j] * aij
+                    rv += y[j] * aij
+                    if need_enthalpy {
+                        let daij = 0.5 * one_m_k * (saj * di + sai * da_over_sqa[j])
+                        da_ml += xi * x[j] * daij
+                        da_mv += yi * y[j] * daij
+                    }
+                }
+                row_l[i] = rl
+                row_v[i] = rv
+                a_ml += xi * rl
+                a_mv += yi * rv
+            }
+
+            let big_al = a_ml * p_inv_rt2
+            let big_bl = b_ml * p_inv_rt
+            let zl = solve_cubic_pr(big_al, big_bl, false)
+            let zl_mb = zl - big_bl
+            let lnum_l = zl + (1.0 + SQRT2) * big_bl
+            let lden_l = zl + (1.0 - SQRT2) * big_bl
+            if zl_mb <= 0.0 || lnum_l <= 0.0 || lden_l <= 0.0 { fail .NonFiniteState }
+            let ln_zbl = std.f64.ln(zl_mb)
+            let ln_rl = std.f64.ln(lnum_l / lden_l)
+            let coeff_l = big_al / (2.0 * SQRT2 * big_bl)
+            let inv_bml = 1.0 / b_ml
+            let two_inv_aml = 2.0 / a_ml
+
+            let big_av = a_mv * p_inv_rt2
+            let big_bv = b_mv * p_inv_rt
+            let zv = solve_cubic_pr(big_av, big_bv, true)
+            let zv_mb = zv - big_bv
+            let lnum_v = zv + (1.0 + SQRT2) * big_bv
+            let lden_v = zv + (1.0 - SQRT2) * big_bv
+            if zv_mb <= 0.0 || lnum_v <= 0.0 || lden_v <= 0.0 { fail .NonFiniteState }
+            let ln_zbv = std.f64.ln(zv_mb)
+            let ln_rv = std.f64.ln(lnum_v / lden_v)
+            let coeff_v = big_av / (2.0 * SQRT2 * big_bv)
+            let inv_bmv = 1.0 / b_mv
+            let two_inv_amv = 2.0 / a_mv
+
+            for i in 0..n {
+                let br_l = b_i[i] * inv_bml
+                let v_l = br_l * (zl - 1.0) - ln_zbl - coeff_l * (row_l[i] * two_inv_aml - br_l) * ln_rl
+                let br_v = b_i[i] * inv_bmv
+                let v_v = br_v * (zv - 1.0) - ln_zbv - coeff_v * (row_v[i] * two_inv_amv - br_v) * ln_rv
+                let lnk = v_l - v_v
+                if !std.f64.is_finite(lnk) { fail .NonFiniteState }
+                ln_k_out[i] = lnk
+            }
+
+            if !need_enthalpy {
+                return (0.0, 0.0, zv)
+            }
+            let hl = h_ig_l + rt * (zl - 1.0) + ((t * da_ml - a_ml) / (2.0 * SQRT2 * b_ml)) * ln_rl
+            let hv = h_ig_v + rt * (zv - 1.0) + ((t * da_mv - a_mv) / (2.0 * SQRT2 * b_mv)) * ln_rv
+            if !std.f64.is_finite(hl) || !std.f64.is_finite(hv) { fail .NonFiniteState }
+            (hl, hv, zv)
+        }
+    }
+}
+
+/// Wilson K-value correlation for vapor-liquid equilibrium initialization.
+pub fn wilson_k(c: Component, t: f64, p: f64) -> f64 {
+    (c.pc / p) * std.f64.exp(5.373 * (1.0 + c.omega) * (1.0 - c.tc / t))
+}
+
+priv fn rachford_rice(n: u64, z: [f64], k: [f64]) -> f64 {
+    let k_max = 0.0
+    let k_min = 1e30
+    for i in 0..n {
+        if z[i] > 0.0 {
+            if k[i] > k_max { k_max = k[i] }
+            if k[i] < k_min { k_min = k[i] }
+        }
+    }
+
+    let g0 = 0.0
+    let g1 = 0.0
+    for i in 0..n {
+        g0 += z[i] * (k[i] - 1.0)
+        g1 += z[i] * (k[i] - 1.0) / k[i]
+    }
+    if g0 <= 0.0 { return 0.0 }
+    if g1 >= 0.0 { return 1.0 }
+
+    let lo = std.f64.max(0.0, 1.0 / (1.0 - k_max) + 1e-12)
+    let hi = std.f64.min(1.0, 1.0 / (1.0 - k_min) - 1e-12)
+    if lo >= hi { return 0.5 }
+    let beta = 0.5 * (lo + hi)
+
+    for _ in 0..60 {
+        let f = 0.0
+        let df = 0.0
+        for i in 0..n {
+            let km1 = k[i] - 1.0
+            let denom = 1.0 + beta * km1
+            f += z[i] * km1 / denom
+            df -= z[i] * km1 * km1 / (denom * denom)
+        }
+        if std.f64.abs(f) < 1e-13 { return beta }
+        if f > 0.0 { lo = beta } else { hi = beta }
+
+        let next_b = if std.f64.abs(df) > 1e-20 { beta - f / df } else { 0.5 * (lo + hi) }
+        if next_b > lo && next_b < hi {
+            beta = next_b
+        } else {
+            beta = 0.5 * (lo + hi)
+        }
+    }
+    beta
+}
+
+priv fn check_stability_trial(
+    pkg: FluidPackage,
+    t: f64,
+    p: f64,
+    z: [f64],
+    ln_phi_z: [f64],
+    trial_vapor: bool,
+) -> (bool, Vec<f64>) fails { ThermoError } {
+    let n = pkg.n_comp
+    let w_big = Vec.filled<f64>(n, 0.0)
+    let w_norm = Vec.filled<f64>(n, 0.0)
+    let ln_phi_w = Vec.filled<f64>(n, 0.0)
+
+    for i in 0..n {
+        let ki = wilson_k(pkg.comps[i], t, p)
+        w_big[i] = if trial_vapor { z[i] * ki } else { z[i] / ki }
+    }
+
+    let sum_w: f64 = 0.0
+    for _ in 0..80 {
+        sum_w = 0.0
+        for i in 0..n { sum_w += w_big[i] }
+        if sum_w <= 1e-30 { return (false, w_norm) }
+        for i in 0..n { w_norm[i] = w_big[i] / sum_w }
+
+        let _ = eval_phase_pr(pkg, t, p, w_norm.view_of(), trial_vapor, mut ln_phi_w.items.slice_mut(0, n))?
+
+        let max_diff = 0.0
+        let new_sum = 0.0
+        for i in 0..n {
+            if z[i] > 1e-30 {
+                let next_w = std.f64.exp(std.f64.ln(z[i]) + ln_phi_z[i] - ln_phi_w[i])
+                let d = std.f64.abs(next_w - w_big[i])
+                if d > max_diff { max_diff = d }
+                w_big[i] = next_w
+                new_sum += next_w
+            } else {
+                w_big[i] = 0.0
+            }
+        }
+        sum_w = new_sum
+        if max_diff < 1e-10 { break }
+    }
+
+    let unstable = sum_w > 1.0 + 1e-7
+    (unstable, w_norm)
+}
+
+priv fn flash_pt_nrtl(pkg: FluidPackage, t: f64, p: f64, z: [f64]) -> FlashResult fails { ThermoError } {
+    let n = pkg.n_comp
+    let k_vals = Vec.filled<f64>(n, 1.0)
+    let x = Vec.filled<f64>(n, 0.0)
+    let y = Vec.filled<f64>(n, 0.0)
+    let ln_k: [f64; 6] = [0.0; 6]
+    for i in 0..n {
+        x[i] = z[i]
+        y[i] = z[i]
+    }
+    let _ = eval_vl_equilibrium(pkg, t, p, x.view_of(), y.view_of(), false, mut ln_k)?
+    for i in 0..n { k_vals[i] = std.f64.exp(ln_k[i]) }
+
+    let beta = 0.5
+    let fug_res: f64 = 1.0
+    let iters: u64 = 0
+    for iter in 0..120 {
+        iters = iter + 1
+        beta = rachford_rice(n, z, k_vals.view_of())
+        let sum_x = 0.0
+        let sum_y = 0.0
+        for i in 0..n {
+            let denom = 1.0 + beta * (k_vals[i] - 1.0)
+            x[i] = z[i] / denom
+            y[i] = k_vals[i] * x[i]
+            sum_x += x[i]
+            sum_y += y[i]
+        }
+        for i in 0..n {
+            x[i] /= sum_x
+            y[i] /= sum_y
+        }
+        let _ = eval_vl_equilibrium(pkg, t, p, x.view_of(), y.view_of(), false, mut ln_k)?
+        fug_res = 0.0
+        for i in 0..n {
+            let k_new = std.f64.exp(ln_k[i])
+            let err = std.f64.abs(ln_k[i] - std.f64.ln(k_vals[i]))
+            if err > fug_res { fug_res = err }
+            k_vals[i] = k_new
+        }
+        if fug_res < 1e-11 || beta <= 1e-11 || beta >= 1.0 - 1e-11 { break }
+    }
+
+    let (h_liq, h_vap, z_vap) = eval_vl_equilibrium(pkg, t, p, x.view_of(), y.view_of(), true, mut ln_k)?
+    let mass_res = 0.0
+    for i in 0..n {
+        let m_err = std.f64.abs((1.0 - beta) * x[i] + beta * y[i] - z[i])
+        if m_err > mass_res { mass_res = m_err }
+    }
+    let phase = if beta <= 1e-9 {
+        PhaseKind.Liquid
+    } else if beta >= 1.0 - 1e-9 {
+        PhaseKind.Vapor
+    } else {
+        PhaseKind.TwoPhase
+    }
+    FlashResult {
+        phase,
+        t,
+        p,
+        beta,
+        x,
+        y,
+        k_vals,
+        h_total: (1.0 - beta) * h_liq + beta * h_vap,
+        h_liq,
+        h_vap,
+        z_liq: 0.01,
+        z_vap,
+        mass_residual: mass_res,
+        fugacity_residual: fug_res,
+        iters,
+    }
+}
+
+/// Performs an isothermal-isobaric (PT) flash using the package's thermodynamic method (PR-EOS or NRTL).
+pub fn flash_pt(pkg: FluidPackage, t: f64, p: f64, z: [f64]) -> FlashResult fails { ThermoError } {
+    validate_tpz(pkg, t, p, z)?
+    if pkg.method is .Nrtl {
+        return flash_pt_nrtl(pkg, t, p, z)?
+    }
+    let n = pkg.n_comp
+
+    let ln_phi_l = Vec.filled<f64>(n, 0.0)
+    let ln_phi_v = Vec.filled<f64>(n, 0.0)
+    let (zl_single, hl_single) = eval_phase_pr(pkg, t, p, z, false, mut ln_phi_l.items.slice_mut(0, n))?
+    let (zv_single, hv_single) = eval_phase_pr(pkg, t, p, z, true, mut ln_phi_v.items.slice_mut(0, n))?
+
+    let gl_excess = 0.0
+    let gv_excess = 0.0
+    for i in 0..n {
+        gl_excess += z[i] * ln_phi_l[i]
+        gv_excess += z[i] * ln_phi_v[i]
+    }
+    let single_is_vapor = gv_excess < gl_excess
+    let ln_phi_z = if single_is_vapor { ln_phi_v.clone() } else { ln_phi_l.clone() }
+
+    let (unst_v, w_v) = check_stability_trial(pkg, t, p, z, ln_phi_z.view_of(), true)?
+    let (unst_l, w_l) = check_stability_trial(pkg, t, p, z, ln_phi_z.view_of(), false)?
+
+    if !unst_v && !unst_l {
+        let z_vec = Vec.filled<f64>(n, 0.0)
+        let k_vec = Vec.filled<f64>(n, 1.0)
+        for i in 0..n { z_vec[i] = z[i] }
+        let phase = if single_is_vapor { PhaseKind.Vapor } else { PhaseKind.Liquid }
+        let beta = if single_is_vapor { 1.0 } else { 0.0 }
+        let h_tot = if single_is_vapor { hv_single } else { hl_single }
+        return FlashResult {
+            phase,
+            t,
+            p,
+            beta,
+            x: z_vec.clone(),
+            y: z_vec,
+            k_vals: k_vec,
+            h_total: h_tot,
+            h_liq: hl_single,
+            h_vap: hv_single,
+            z_liq: zl_single,
+            z_vap: zv_single,
+            mass_residual: 0.0,
+            fugacity_residual: 0.0,
+            iters: 1,
+        }
+    }
+
+    let k_vals = Vec.filled<f64>(n, 1.0)
+    for i in 0..n {
+        if unst_v && z[i] > 1e-30 && w_v[i] > 1e-30 {
+            k_vals[i] = w_v[i] / z[i]
+        } else if unst_l && z[i] > 1e-30 && w_l[i] > 1e-30 {
+            k_vals[i] = z[i] / w_l[i]
+        } else {
+            k_vals[i] = wilson_k(pkg.comps[i], t, p)
+        }
+    }
+
+    let x = Vec.filled<f64>(n, 0.0)
+    let y = Vec.filled<f64>(n, 0.0)
+    let beta = 0.5
+    let z_liq = zl_single
+    let z_vap = zv_single
+    let h_liq = hl_single
+    let h_vap = hv_single
+    let fug_res: f64 = 1.0
+    let iters: u64 = 0
+
+    for iter in 0..200 {
+        iters = iter + 1
+        beta = rachford_rice(n, z, k_vals.view_of())
+        let sum_x = 0.0
+        let sum_y = 0.0
+        for i in 0..n {
+            let denom = 1.0 + beta * (k_vals[i] - 1.0)
+            x[i] = z[i] / denom
+            y[i] = k_vals[i] * x[i]
+            sum_x += x[i]
+            sum_y += y[i]
+        }
+        for i in 0..n {
+            x[i] /= sum_x
+            y[i] /= sum_y
+        }
+
+        let (zl, hl) = eval_phase_pr(pkg, t, p, x.view_of(), false, mut ln_phi_l.items.slice_mut(0, n))?
+        let (zv, hv) = eval_phase_pr(pkg, t, p, y.view_of(), true, mut ln_phi_v.items.slice_mut(0, n))?
+        z_liq = zl
+        z_vap = zv
+        h_liq = hl
+        h_vap = hv
+
+        fug_res = 0.0
+        for i in 0..n {
+            let ln_k_new = ln_phi_l[i] - ln_phi_v[i]
+            let err = std.f64.abs(ln_k_new - std.f64.ln(k_vals[i]))
+            if err > fug_res { fug_res = err }
+            k_vals[i] = std.f64.exp(ln_k_new)
+        }
+        if fug_res < 1e-11 { break }
+    }
+
+    if fug_res > 1e-7 { fail .FlashDidNotConverge }
+
+    let mass_res = 0.0
+    for i in 0..n {
+        let m_err = std.f64.abs((1.0 - beta) * x[i] + beta * y[i] - z[i])
+        if m_err > mass_res { mass_res = m_err }
+    }
+
+    let phase = if beta <= 1e-9 {
+        PhaseKind.Liquid
+    } else if beta >= 1.0 - 1e-9 {
+        PhaseKind.Vapor
+    } else {
+        PhaseKind.TwoPhase
+    }
+    let h_total = (1.0 - beta) * h_liq + beta * h_vap
+
+    FlashResult {
+        phase,
+        t,
+        p,
+        beta,
+        x,
+        y,
+        k_vals,
+        h_total,
+        h_liq,
+        h_vap,
+        z_liq,
+        z_vap,
+        mass_residual: mass_res,
+        fugacity_residual: fug_res,
+        iters,
+    }
+}
+
+/// Performs an isenthalpic-isobaric (PH) flash via bounded secant/bisection root finding on temperature.
+pub fn flash_ph(
+    pkg: FluidPackage,
+    p: f64,
+    h_spec: f64,
+    z: [f64],
+    t_guess: f64,
+) -> FlashResult fails { ThermoError } {
+    validate_tpz(pkg, t_guess, p, z)?
+    let t_lo = std.f64.max(80.0, t_guess - 120.0)
+    let t_hi = t_guess + 120.0
+
+    let f_lo = flash_pt(pkg, t_lo, p, z)?.h_total - h_spec
+    let f_hi = flash_pt(pkg, t_hi, p, z)?.h_total - h_spec
+
+    for _ in 0..10 {
+        if f_lo <= 0.0 && f_hi >= 0.0 { break }
+        if f_lo > 0.0 {
+            t_lo = std.f64.max(50.0, t_lo * 0.7)
+            f_lo = flash_pt(pkg, t_lo, p, z)?.h_total - h_spec
+        }
+        if f_hi < 0.0 {
+            t_hi = t_hi * 1.35
+            f_hi = flash_pt(pkg, t_hi, p, z)?.h_total - h_spec
+        }
+    }
+    if f_lo > 0.0 || f_hi < 0.0 { fail .FlashDidNotConverge }
+
+    let t_cur = std.f64.clamp(t_guess, t_lo, t_hi)
+    for _ in 0..60 {
+        let res = flash_pt(pkg, t_cur, p, z)?
+        let err = res.h_total - h_spec
+        if std.f64.abs(err) < 1e-6 * (1.0 + std.f64.abs(h_spec)) || (t_hi - t_lo) < 1e-9 {
+            return res
+        }
+        if err < 0.0 {
+            t_lo = t_cur
+            f_lo = err
+        } else {
+            t_hi = t_cur
+            f_hi = err
+        }
+        let denom = f_hi - f_lo
+        let t_sec = if std.f64.abs(denom) > 1e-12 {
+            t_lo - f_lo * (t_hi - t_lo) / denom
+        } else {
+            0.5 * (t_lo + t_hi)
+        }
+        let margin = 0.05 * (t_hi - t_lo)
+        if t_sec > t_lo + margin && t_sec < t_hi - margin {
+            t_cur = t_sec
+        } else {
+            t_cur = 0.5 * (t_lo + t_hi)
+        }
+    }
+    fail .FlashDidNotConverge
+}
+
+/// Full intermediate thermodynamic audit for a single equilibrium stage in SI units.
+pub struct StageAudit {
+    pub z_liq: f64
+    pub z_vap: f64
+    pub h_liq: f64
+    pub h_vap: f64
+    pub h_dep_liq: f64
+    pub h_dep_vap: f64
+    pub max_fugacity_err: f64
+    pub k_vals: Vec<f64>
+    pub phi_l_or_gamma: Vec<f64>
+    pub phi_v: Vec<f64>
+    pub p_sat: Vec<f64>
+    pub f_liq: Vec<f64>
+    pub f_vap: Vec<f64>
+}
+
+/// Evaluates all intermediate VLE quantities (K_i, phi_L/gamma_i, phi_V, P_sat, Z_L, Z_V,
+/// molar enthalpies, departures, and component fugacities f_L, f_V) at `(t, p, x, y)`.
+pub fn inspect_stage_thermo(
+    pkg: FluidPackage,
+    t: f64,
+    p: f64,
+    x_raw: [f64],
+    y_raw: [f64],
+) -> StageAudit fails { ThermoError } {
+    let n = pkg.n_comp
+    if !std.f64.is_finite(t) || t < 80.0 || t > 1000.0 { fail .InvalidTemperature }
+    if !std.f64.is_finite(p) || p <= 0.0 { fail .InvalidPressure }
+
+    let x: [f64; 6] = [0.0; 6]
+    let y: [f64; 6] = [0.0; 6]
+    let sx = 0.0
+    let sy = 0.0
+    for i in 0..n {
+        let xi = std.f64.max(x_raw[i], 0.0)
+        let yi = std.f64.max(y_raw[i], 0.0)
+        x[i] = xi
+        y[i] = yi
+        sx += xi
+        sy += yi
+    }
+    if sx <= 1e-30 || sy <= 1e-30 { fail .InvalidComposition }
+    let inv_sx = 1.0 / sx
+    let inv_sy = 1.0 / sy
+    for i in 0..n {
+        x[i] *= inv_sx
+        y[i] *= inv_sy
+    }
+
+    let k_vals = Vec.filled<f64>(n, 0.0)
+    let phi_l_or_gamma = Vec.filled<f64>(n, 0.0)
+    let phi_v = Vec.filled<f64>(n, 1.0)
+    let p_sat = Vec.filled<f64>(n, 0.0)
+    let f_liq = Vec.filled<f64>(n, 0.0)
+    let f_vap = Vec.filled<f64>(n, 0.0)
+
+    let h_ig_l = 0.0
+    let h_ig_v = 0.0
+    for i in 0..n {
+        let c = pkg.comps[i]
+        p_sat[i] = antoine_psat(c, t)
+        let hi = ideal_gas_enthalpy(c, t)
+        h_ig_l += x[i] * hi
+        h_ig_v += y[i] * hi
+    }
+
+    let z_liq = 0.0
+    let z_vap = 1.0
+    let h_liq = 0.0
+    let h_vap = 0.0
+    let h_dep_liq = 0.0
+    let h_dep_vap = 0.0
+
+    match pkg.method {
+        .PengRobinson => {
+            let ln_phi_l: [f64; 6] = [0.0; 6]
+            let ln_phi_v: [f64; 6] = [0.0; 6]
+            let (zl, hl) = eval_phase_pr(pkg, t, p, x, false, mut ln_phi_l)?
+            let (zv, hv) = eval_phase_pr(pkg, t, p, y, true, mut ln_phi_v)?
+            z_liq = zl
+            z_vap = zv
+            h_liq = hl
+            h_vap = hv
+            h_dep_liq = hl - h_ig_l
+            h_dep_vap = hv - h_ig_v
+            for i in 0..n {
+                let pl = std.f64.exp(ln_phi_l[i])
+                let pv = std.f64.exp(ln_phi_v[i])
+                phi_l_or_gamma[i] = pl
+                phi_v[i] = pv
+                k_vals[i] = pl / pv
+                f_liq[i] = x[i] * pl * p
+                f_vap[i] = y[i] * pv * p
+            }
+        }
+        .Nrtl => {
+            let ln_g: [f64; 6] = [0.0; 6]
+            eval_nrtl_ln_gamma(pkg, t, x, mut ln_g)?
+            let hvap_mix = 0.0
+            for i in 0..n {
+                let g = std.f64.exp(ln_g[i])
+                let ps = p_sat[i]
+                phi_l_or_gamma[i] = g
+                phi_v[i] = 1.0
+                k_vals[i] = g * ps / p
+                f_liq[i] = x[i] * g * ps
+                f_vap[i] = y[i] * p
+                hvap_mix += x[i] * hvap_watson(pkg.comps[i], t)
+            }
+            h_liq = h_ig_l - hvap_mix
+            h_vap = h_ig_v
+            h_dep_liq = -hvap_mix
+            h_dep_vap = 0.0
+        }
+    }
+
+    let max_fug_err = 0.0
+    for i in 0..n {
+        if x[i] > 1e-9 && y[i] > 1e-9 && f_vap[i] > 1e-12 {
+            let err = std.f64.abs(f_liq[i] / f_vap[i] - 1.0)
+            if err > max_fug_err { max_fug_err = err }
+        }
+    }
+
+    StageAudit {
+        z_liq,
+        z_vap,
+        h_liq,
+        h_vap,
+        h_dep_liq,
+        h_dep_vap,
+        max_fugacity_err: max_fug_err,
+        k_vals,
+        phi_l_or_gamma,
+        phi_v,
+        p_sat,
+        f_liq,
+        f_vap,
+    }
+}

@@ -1,0 +1,139 @@
+namespace fugacity_thermo.thermo_tests
+
+test "propane saturation pressure matches NIST within 0.1 percent at 300 K" {
+    let pkg = fugacity_thermo.thermo.light_hydrocarbons()
+    // NIST Chemistry WebBook: pure propane Psat at 300.0 K = 997,400 Pa (9.9740 bar).
+    let z: [f64; 6] = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    let vap = fugacity_thermo.thermo.flash_pt(pkg, 300.0, 950000.0, z)?
+    let liq = fugacity_thermo.thermo.flash_pt(pkg, 300.0, 1050000.0, z)?
+    assert vap.phase is .Vapor
+    assert liq.phase is .Liquid
+    assert vap.z_vap > 0.7 && vap.z_vap < 0.9
+    assert liq.z_liq > 0.02 && liq.z_liq < 0.08
+
+    let lo = 950000.0
+    let hi = 1050000.0
+    for _ in 0..40 {
+        let mid = 0.5 * (lo + hi)
+        let st = fugacity_thermo.thermo.flash_pt(pkg, 300.0, mid, z)?
+        if st.phase is .Vapor {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    let psat_bar = 0.5 * (lo + hi) / 100000.0
+    assert std.f64.abs(psat_bar - 9.9778) < 0.001
+    assert std.f64.abs(psat_bar - 9.9740) / 9.9740 < 0.001
+}
+
+test "depropanizer feed two-phase flash closes mass and fugacity balances" {
+    let pkg = fugacity_thermo.thermo.light_hydrocarbons()
+    let z: [f64; 6] = [0.02, 0.10, 0.35, 0.18, 0.25, 0.10]
+    let res = fugacity_thermo.thermo.flash_pt(pkg, 340.0, 1800000.0, z)?
+    assert res.phase is .TwoPhase
+    assert res.beta > 0.05 && res.beta < 0.95
+    assert res.mass_residual < 1e-11
+    assert res.fugacity_residual < 1e-10
+
+    let sum_x = 0.0
+    let sum_y = 0.0
+    for i in 0..6 {
+        assert res.x[i] >= 0.0 && res.y[i] >= 0.0
+        sum_x += res.x[i]
+        sum_y += res.y[i]
+    }
+    assert std.f64.abs(sum_x - 1.0) < 1e-12
+    assert std.f64.abs(sum_y - 1.0) < 1e-12
+    assert res.y[2] > res.x[2]
+    assert res.x[4] > res.y[4]
+}
+
+test "PH flash round-trips PT flash temperature and vapor fraction" {
+    let pkg = fugacity_thermo.thermo.light_hydrocarbons()
+    let z: [f64; 6] = [0.02, 0.10, 0.35, 0.18, 0.25, 0.10]
+    let pt = fugacity_thermo.thermo.flash_pt(pkg, 340.0, 1800000.0, z)?
+    let ph = fugacity_thermo.thermo.flash_ph(pkg, 1800000.0, pt.h_total, z, 315.0)?
+    assert std.f64.abs(ph.t - 340.0) < 1e-5
+    assert std.f64.abs(ph.beta - pt.beta) < 1e-6
+    assert ph.mass_residual < 1e-10
+}
+
+test "property test: mass conservation across random feeds" (seed: u64, mut random: std.Tape) {
+    let pkg = fugacity_thermo.thermo.light_hydrocarbons()
+    let raw: [f64; 6] = [0.0; 6]
+    let total = 0.0
+    for i in 0..6 {
+        let r = (random.pick(1000) + 1).to_f64()
+        raw[i] = r
+        total += r
+    }
+    let z: [f64; 6] = [0.0; 6]
+    for i in 0..6 { z[i] = raw[i] / total }
+
+    let t = 260.0 + random.pick(160).to_f64()
+    let p = 500000.0 + (random.pick(2500).to_f64()) * 1000.0
+    let res = fugacity_thermo.thermo.flash_pt(pkg, t, p, z)?
+    assert res.mass_residual < 1e-10
+    assert res.beta >= 0.0 && res.beta <= 1.0
+    assert std.f64.is_finite(res.h_total)
+}
+
+test "NRTL pins ethanol-water azeotrope to DECHEMA reference at 1 atm" {
+    // DECHEMA / Perry's 8th Ed.: ethanol-water azeotrope at 1 atm = 89.4 mol% EtOH, 78.2 C.
+    let ids: [u64; 2] = [25, 23]
+    let pkg = fugacity_thermo.thermo.build_package(.Nrtl, ids)
+    let ln_k: [f64; 6] = [0.0; 6]
+
+    let x_lo = 0.80
+    let x_hi = 0.96
+    let t_azeo = 351.3
+    for _ in 0..35 {
+        let x_mid = 0.5 * (x_lo + x_hi)
+        let x_vec: [f64; 2] = [x_mid, 1.0 - x_mid]
+        let t_lo = 345.0
+        let t_hi = 360.0
+        for _ in 0..35 {
+            let t_mid = 0.5 * (t_lo + t_hi)
+            let _ = fugacity_thermo.thermo.eval_vl_equilibrium(pkg, t_mid, 101325.0, x_vec, x_vec, false, mut ln_k)?
+            let sum_y = x_mid * std.f64.exp(ln_k[0]) + (1.0 - x_mid) * std.f64.exp(ln_k[1])
+            if sum_y < 1.0 {
+                t_lo = t_mid
+            } else {
+                t_hi = t_mid
+            }
+        }
+        t_azeo = 0.5 * (t_lo + t_hi)
+        let _ = fugacity_thermo.thermo.eval_vl_equilibrium(pkg, t_azeo, 101325.0, x_vec, x_vec, false, mut ln_k)?
+        if ln_k[0] > ln_k[1] {
+            x_lo = x_mid
+        } else {
+            x_hi = x_mid
+        }
+    }
+    let x_azeo = 0.5 * (x_lo + x_hi)
+    let t_azeo_c = t_azeo - 273.15
+    assert std.f64.abs(x_azeo - 0.8943) < 0.001
+    assert std.f64.abs(t_azeo_c - 78.17) < 0.05
+    assert std.f64.abs(x_azeo - 0.894) < 0.002
+    assert std.f64.abs(t_azeo_c - 78.2) < 0.1
+}
+
+test "stage thermo audit verifies fugacity equality on converged PR-EOS and NRTL flashes" {
+    let pr_pkg = fugacity_thermo.thermo.light_hydrocarbons()
+    let z_pr: [f64; 6] = [0.02, 0.08, 0.38, 0.17, 0.25, 0.10]
+    let fl_pr = fugacity_thermo.thermo.flash_pt(pr_pkg, 335.0, 1800000.0, z_pr)?
+    let aud_pr = fugacity_thermo.thermo.inspect_stage_thermo(pr_pkg, 335.0, 1800000.0, fl_pr.x.view_of(), fl_pr.y.view_of())?
+    assert aud_pr.z_liq > 0.01 && aud_pr.z_liq < aud_pr.z_vap
+    assert aud_pr.h_vap > aud_pr.h_liq
+    assert aud_pr.max_fugacity_err < 1e-8
+
+    let ids: [u64; 2] = [25, 23]
+    let nrtl_pkg = fugacity_thermo.thermo.build_package(.Nrtl, ids)
+    let z_nrtl: [f64; 2] = [0.20, 0.80]
+    let fl_nrtl = fugacity_thermo.thermo.flash_pt(nrtl_pkg, 358.0, 101325.0, z_nrtl)?
+    let aud_nrtl = fugacity_thermo.thermo.inspect_stage_thermo(nrtl_pkg, 358.0, 101325.0, fl_nrtl.x.view_of(), fl_nrtl.y.view_of())?
+    assert aud_nrtl.phi_l_or_gamma[0] > 1.0
+    assert aud_nrtl.p_sat[0] > aud_nrtl.p_sat[1]
+    assert aud_nrtl.max_fugacity_err < 1e-8
+}
